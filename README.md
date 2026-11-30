@@ -33,8 +33,13 @@ PROJECT STRUCTURE
     dev\
       build.bat              rebuilds dist\WinBag2HioposWatcher.exe after
                               code changes
+      build_win7.bat         rebuilds dist\win7\WinBag2HioposWatcher.exe
+                              (Windows 7 / 32-bit build) after code changes
     dist\                  ready-built program (no Python needed to run it)
-      WinBag2HioposWatcher.exe
+      WinBag2HioposWatcher.exe       Windows 8/10/11, 64-bit
+      win7\WinBag2HioposWatcher.exe  Windows 7 and 32-bit Windows; also the
+                                     fallback if the standard build won't run.
+                                     install.bat picks the right one itself.
 
 
 HOW IT WORKS
@@ -107,9 +112,9 @@ UNINSTALL: double-click `install\uninstall.bat`. The service is removed;
 `C:\ICG\WinBag2Hiopos` (the program) and `C:\winbag_export` (the data,
 files and logs) are both kept.
 
-!!! FOR DEVELOPERS: after changing the code, double-click `dev\build.bat`
-!!! to rebuild `dist\WinBag2HioposWatcher.exe` and commit it -
-!!! install.bat installs whatever .exe is in `dist\`.
+!!! FOR DEVELOPERS: after changing the code, double-click BOTH `dev\build.bat`
+!!! and `dev\build_win7.bat` to rebuild the two .exe files in `dist\` and
+!!! commit them - install.bat installs whatever .exe files are in `dist\`.
 
 
 =====================================================================
@@ -152,6 +157,9 @@ WHERE TO LOOK (same on every installation):
 
 - The service does not start:
   Look in `C:\ICG\WinBag2Hiopos\Logs\service_output.log`.
+  install.bat already tries the Windows 7 / 32-bit build automatically if
+  the standard build will not keep running; install.log shows which build
+  was tried and which one ended up installed.
   "nssm edit ICG-WinBag2Hiopos" shows the current NSSM settings.
 
 
@@ -161,8 +169,12 @@ FOR DEVELOPERS
 Run from source (needs Python 3 with `pip install pandas watchdog pytz`):
     python main.py
 
-Build the .exe into dist\ (after every code change, then commit):
-    dev\build.bat
+Build the .exe files into dist\ (after every code change, then commit):
+    dev\build.bat         standard build (your Python, 3.13)
+    dev\build_win7.bat    Windows 7 / 32-bit build. Downloads a portable
+                          Python 3.8 into dev\py38 the first time. Keep the
+                          code Python 3.8 compatible (no zoneinfo, no match
+                          statements, no "X | None" type hints).
 
 Where things are in the code:
   - Export logic:                    export.py

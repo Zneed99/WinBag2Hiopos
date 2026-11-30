@@ -1,7 +1,6 @@
 import os
 import pandas as pd
 from datetime import datetime
-from zoneinfo import ZoneInfo
 import pytz
 import math
 from decimal import Decimal
@@ -18,6 +17,28 @@ def _warn_unmatched_butikskoder(context, unmatched_counts):
         logger.warning(
             f"{context}: no output file mapped for butikskod(s) {unmatched_counts} - rows skipped."
         )
+
+
+def clean_code(value):
+    """Return an account/customer code as a clean string.
+
+    pandas reads a numeric column containing any empty cell as float, so
+    1580 becomes 1580.0 and an empty cell becomes NaN ("nan" when printed).
+    This turns NaN/None into "" and drops a trailing ".0".
+    """
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        if math.isnan(value):
+            return ""
+        if value.is_integer():
+            return str(int(value))
+    text = str(value).strip()
+    if text.lower() == "nan":
+        return ""
+    if text.endswith(".0"):
+        text = text[:-2]
+    return text
 
 
 def export_action(file_paths):
@@ -46,14 +67,15 @@ def export_action(file_paths):
                 file_path,
                 sep=";",
                 encoding="ISO-8859-1",
-                dtype={"Belopp": str, "ButikskodWinbag": str}  # 👈 this preserves "1.490" as string
+                dtype={"Belopp": str, "ButikskodWinbag": str, "Bokföringssuffix": str}  # 👈 this preserves "1.490" as string
             )
 
         elif "Följesedlar" in file_name:
             följesedlar_data = pd.read_csv(
                 file_path,
                 sep=";",
-                dtype={"Netto": str, "Referens": str, "ButikskodWinbag": str},
+                dtype={"Netto": str, "Referens": str, "ButikskodWinbag": str,
+                       "Kundkod": str, "Bokföringssuffix": str},
                 encoding="ISO-8859-1",
             )
 
@@ -70,7 +92,7 @@ def export_action(file_paths):
 
         elif "Presentkort_used" in file_name:
             presentkort_data = pd.read_csv(
-                file_path, sep=";", dtype={"Belopp": str, "ButikskodWinbag": str}, encoding="ISO-8859-1"
+                file_path, sep=";", dtype={"Belopp": str, "ButikskodWinbag": str, "Presentkortskonto": str}, encoding="ISO-8859-1"
             )
 
         elif "Presentkort_sold" in file_name:
@@ -131,7 +153,7 @@ def create_resulting_files(forsäljning_data, target_folder):
         os.makedirs(target_folder)
 
     sales_date = forsäljning_data.iloc[0]["Dok.datum"]
-    time = datetime.now(ZoneInfo("Europe/Stockholm")).strftime("%H%M")
+    time = datetime.now(pytz.timezone("Europe/Stockholm")).strftime("%H%M")
     formatted_sales_date = format_sales_date(sales_date)
 
     butikskoder = (
@@ -210,7 +232,10 @@ def data_01_02(följesedlar_data, file_map):
             first_row = group.iloc[0]
             shop_id = first_row["ButikskodWinbag"]  
             #print(f"Shop ID: {shop_id}")
-            customer_id = first_row["Kundkod"]
+            # Customer numbers are always 4 digits in Winbag (3 -> 0003)
+            customer_id = clean_code(first_row["Kundkod"])
+            if customer_id:
+                customer_id = customer_id.zfill(4)
             date = first_row["Dok.datum"]
             date = datetime.strptime(date, "%d/%m/%Y").strftime("%Y-%m-%d")
             receipt_id = first_row["Nummer"]
@@ -351,7 +376,7 @@ def data_04(betalsätt_data, file_map, presentkort_sålda):
         kod_dokumenttyp = row["Kod för dokumenttyp"]
 
         betalmedel = row["Betalmedel"]
-        bokföringssuffix = row["Bokföringssuffix"]
+        bokföringssuffix = clean_code(row["Bokföringssuffix"])
 
         butikskod = row["ButikskodWinbag"]
         matching_file = file_map.get(butikskod)
@@ -370,7 +395,8 @@ def data_04(betalsätt_data, file_map, presentkort_sålda):
         if number not in processed_betalmedel_for_number[matching_file]:
             processed_betalmedel_for_number[matching_file][number] = set()
 
-        if betalmedel not in suffix_mapping[matching_file]:
+        # keep the first non-empty suffix seen for this betalmedel
+        if not suffix_mapping[matching_file].get(betalmedel):
             suffix_mapping[matching_file][betalmedel] = bokföringssuffix
 
         # ----------------------------
@@ -431,7 +457,12 @@ def data_04(betalsätt_data, file_map, presentkort_sålda):
                 f"kredit={repr(sums['kredit'])}"
             )
 
-            konto = suffix_mapping[matching_file][betalmedel]
+            konto = suffix_mapping[matching_file].get(betalmedel, "")
+            if not konto:
+                logger.warning(
+                    f"No Bokföringssuffix for betalmedel '{betalmedel}' in {matching_file} - "
+                    f"set one on the payment method in HiOffice. Writing empty account."
+                )
 
             debetbelopp = format_value_as_integer_string(sums["debet"])
             kreditbelopp = format_value_as_integer_string(sums["kredit"])
@@ -462,9 +493,8 @@ def data_04_följesedlar(följesedlar_data, file_map):
     if följesedlar_data is not None:
         for _, row in följesedlar_data.iterrows():
             number = row["Nummer"]
-            bokföringssuffix = row["Bokföringssuffix"]
+            bokföringssuffix = clean_code(row["Bokföringssuffix"])
 
-            konto = row["Dok.Id"]
             pris_value = smart_parse_amount(row["Netto"])
 
             debetbelopp = pris_value if pris_value > 0 else Decimal("0")
@@ -491,7 +521,7 @@ def data_04_följesedlar(följesedlar_data, file_map):
             sums_per_file[matching_file]["debet"] += debetbelopp
             sums_per_file[matching_file]["kredit"] += kreditbelopp
 
-            if suffix_mapping[matching_file] is None:
+            if not suffix_mapping[matching_file] and bokföringssuffix:
                 suffix_mapping[matching_file] = bokföringssuffix
 
             processed_numbers_for_file[matching_file].add(number)
@@ -502,9 +532,12 @@ def data_04_följesedlar(följesedlar_data, file_map):
 
     for matching_file, sums in sums_per_file.items():
         konto = suffix_mapping[matching_file]
-        if konto is None:
-            logger.warning(f"No Bokföringssuffix found for file {matching_file}")
-            continue
+        if not konto:
+            konto = ""
+            logger.warning(
+                f"No Bokföringssuffix in Följesedlar for {matching_file} - "
+                f"set one in HiOffice. Writing empty account."
+            )
 
         debetbelopp = format_value_as_integer_string(sums["debet"])
         kreditbelopp = format_value_as_integer_string(sums["kredit"])
@@ -538,7 +571,7 @@ def data_04_presentkort(presentkort_data, file_map):
             #print(f"Processing butikskod: {butikskod}")
             #print(f"Serie to butikskod map: {serie_butikskod_map}")
 
-            presentkortskonto = row["Presentkortskonto"]
+            presentkortskonto = clean_code(row["Presentkortskonto"])
 
             # Extract transaction type and value
             typ_av_transaktion = row["Kod för kundkortstransaktioner"]
@@ -570,7 +603,7 @@ def data_04_presentkort(presentkort_data, file_map):
             sums_per_file[matching_file]["positive"] += positive_value
             sums_per_file[matching_file]["negative"] += negative_value
 
-            if account_mapping[matching_file] is None:
+            if not account_mapping[matching_file] and presentkortskonto:
                 account_mapping[matching_file] = presentkortskonto
 
     else:
@@ -581,7 +614,7 @@ def data_04_presentkort(presentkort_data, file_map):
     # Add the "04" rows based on stored sums for each matching file
     for matching_file, sums in sums_per_file.items():
         konto = account_mapping[matching_file]
-        if konto is None:
+        if not konto:
             logger.warning(f"No Presentkortskonto found for file {matching_file}")
             continue
         positive_value = format_value_as_integer_string(sums["positive"])

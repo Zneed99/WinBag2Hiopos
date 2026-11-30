@@ -21,7 +21,7 @@ if (Test-Path $LogDir) { Start-Transcript -Path (Join-Path $LogDir "install.log"
 
 function Stop-ServiceSafely($name) {
     # Stops the service; if it hangs, its NSSM process is killed instead.
-    $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    $svc = Get-WmiObject Win32_Service -Filter "Name='$name'"
     if (-not $svc -or $svc.State -eq "Stopped") { return }
     & sc.exe stop $name | Out-Null
     for ($i = 0; $i -lt 30; $i++) {
@@ -29,7 +29,7 @@ function Stop-ServiceSafely($name) {
         Start-Sleep -Seconds 1
     }
     Write-Host "    Service did not stop within 30 seconds - forcing it."
-    $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    $svc = Get-WmiObject Win32_Service -Filter "Name='$name'"
     if ($svc.ProcessId) { Stop-Process -Id $svc.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 2
 }
