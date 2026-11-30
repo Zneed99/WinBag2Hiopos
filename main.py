@@ -1,3 +1,4 @@
+import platform
 import os
 import shutil
 import time
@@ -10,7 +11,7 @@ from watchdog.events import FileSystemEventHandler
 from export import export_action
 from import_ import import_action
 from logger_setup import get_logger
-from version import BUILD_TIMESTAMP
+from version import VERSION, BUILD_TIMESTAMP
 
 logger = get_logger(__name__)
 
@@ -277,7 +278,10 @@ if __name__ == "__main__":
     export_required_keywords = ["Försäljning", "Betalsätt", "Följesedlar", "Moms"]
     import_required_keyword = "PCS.ADM"
 
-    logger.info(f"WinBag2Hiopos starting up. Build: {BUILD_TIMESTAMP}")
+    logger.info(
+        f"WinBag2Hiopos starting up. Version: {VERSION}, Build: {BUILD_TIMESTAMP}, "
+        f"Python {platform.python_version()} {platform.architecture()[0]}"
+    )
 
     if os.path.exists(export_folder) and os.path.exists(import_folder):
         monitor_folders(export_folder, import_folder, export_required_keywords, import_required_keyword)

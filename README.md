@@ -23,7 +23,9 @@ PROJECT STRUCTURE
     export.py              builds the HioPOS export files
     import_.py              splits pcs.adm into the 4 HioPOS import files
     logger_setup.py         the log file
-    version.py              build timestamp, shown at startup (see below)
+    VERSION                 version number - change it for every release
+    version.py              version + build timestamp, written by the build
+                            and shown at startup (see below)
     install\              everything needed to install at a customer
       install.bat            double-click to install / update the service
       uninstall.bat          double-click to remove the service
@@ -137,8 +139,11 @@ TROUBLESHOOTING
 WHERE TO LOOK (same on every installation):
   1. C:\winbag_export\Logs\winbag2hiopos.log  - what happened to each file,
      with a timestamp, module and level (INFO/WARNING/ERROR) on every line.
-     The very first line after a restart shows the build timestamp
-     (from version.py) so you can confirm which version is actually running.
+     The very first line after a restart shows the version, build timestamp
+     and build type (64-bit = standard build, 32-bit = Windows 7 build), e.g.
+       WinBag2Hiopos starting up. Version: 1.1.0, Build: 2026-11-30 ...,
+       Python 3.13.x 64bit
+     so you can confirm which version is actually running.
   2. C:\ICG\WinBag2Hiopos\Logs\service_output.log - if the service crashes
      or will not start (startup errors land here, not in winbag2hiopos.log)
   3. C:\ICG\WinBag2Hiopos\Logs\install.log        - if install.bat failed
@@ -168,6 +173,9 @@ FOR DEVELOPERS
 =====================================================================
 Run from source (needs Python 3 with `pip install pandas watchdog pytz`):
     python main.py
+
+Release a new version: bump the number in VERSION (e.g. 1.1.0 -> 1.2.0),
+then build both .exe files and commit.
 
 Build the .exe files into dist\ (after every code change, then commit):
     dev\build.bat         standard build (your Python, 3.13)
