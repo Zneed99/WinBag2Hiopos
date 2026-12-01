@@ -3,7 +3,7 @@ import pandas as pd
 from datetime import datetime
 import pytz
 import math
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from logger_setup import get_logger
 
@@ -85,6 +85,8 @@ def export_action(file_paths):
                 file_path, sep=";", dtype={
                 "Totalbelopp": str,
                 "Basbelopp": str,
+                "Moms": str,
+                "Moms_2": str,
                 "ButikskodMomsWinbag": str
             }, encoding="ISO-8859-1"
             )
@@ -272,7 +274,7 @@ def data_01_02(följesedlar_data, file_map):
                     continue
 
                 antal = row["Ant."]
-                pris = format_value_as_integer_string(row["Pris "])
+                pris = format_value_as_integer_string(brutto_unit_price(row))
                 enhetspris = round(float(row["EnhetsprisExMoms"].replace(",", ".")), 2)
                 if antal < 0:
                     enhetspris = f"-{enhetspris}"
@@ -954,21 +956,24 @@ def data_12(moms_data, file_map):
     for _, row in moms_data.iterrows():
 
         butikskod = row["ButikskodMomsWinbag"]
+
+        # The Moms file can start with an empty summary row (only Datum and
+        # zero amounts filled in). It has no shop and nothing to export.
+        if pd.isna(butikskod) or str(butikskod).strip() == "":
+            logger.debug(f"Skipping Moms row without ButikskodMomsWinbag: {row.to_dict()}")
+            continue
+
         matching_file = file_map.get(butikskod)
-
-
-
-        moms = row["Moms"].replace("%", "00").replace(" ", "")
-        basbelopp = row["Basbelopp"].replace(".", "").replace(",", ".")
-        moms_2 = row["Moms_2"].replace(".", "").replace(",", ".")
-        total_belopp = row["Totalbelopp"].replace(".", "").replace(",", ".")
-
-
         if not matching_file:
             logger.warning(
                 f"Butikskod {butikskod} not found in file_map. Skipping row."
             )
             continue
+
+        moms = row["Moms"].replace("%", "00").replace(" ", "")
+        basbelopp = row["Basbelopp"].replace(".", "").replace(",", ".")
+        moms_2 = row["Moms_2"].replace(".", "").replace(",", ".")
+        total_belopp = row["Totalbelopp"].replace(".", "").replace(",", ".")
 
         if matching_file not in file_data:
             file_data[matching_file] = []
@@ -1006,6 +1011,29 @@ def format_time(tid):
     hour, minute, _ = tid.split(":")
     return f"{hour}{minute}"
 
+def brutto_unit_price(row):
+    """Unit price incl. VAT after discount, for Bruttopris on post type 02.
+
+    "Pris " is the list price before discount, so it is wrong on discounted
+    rows. "Netto" is the line total incl. VAT with the discount applied, so
+    Netto / Ant. is the discounted unit price. Falls back to "Pris " if
+    Netto or Ant. is missing or zero.
+    """
+    try:
+        # Swedish number format: "." is the thousands separator ("1.500"), "," the decimal.
+        netto = Decimal(str(row["Netto"]).strip().replace(" ", "").replace(".", "").replace(",", "."))
+        antal = Decimal(str(row["Ant."]).strip().replace(",", "."))
+        if antal == 0 or not netto.is_finite():
+            raise ValueError("zero quantity or missing Netto")
+        return abs(netto / antal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except Exception as e:
+        logger.warning(
+            f"Could not compute brutto from Netto {row['Netto']!r} / Ant. {row['Ant.']!r} "
+            f"({e}), using Pris {row['Pris ']!r}"
+        )
+        return row["Pris "]
+
+
 def format_value_as_integer_string(value):
     value_str = str(value).replace(",", ".")  # convert decimal comma
 
@@ -1039,14 +1067,37 @@ def format_antal_as_integer_string(value):
     return formatted_value
 
 def format_rabatt_nr(rabatt_nr):
-    if rabatt_nr == 0:
-        return "000"
-    elif 1 <= rabatt_nr <= 9:
-        return f"00{rabatt_nr}"
-    elif 10 <= rabatt_nr <= 99:
-        return f"0{rabatt_nr}"
-    else:
-        return str(rabatt_nr)
+    """Return the discount percent with 2 implied decimals, per the Winbag spec
+    for post type 02: 10% -> "1000", 52,4% -> "5240", 0% -> "0000".
+
+    The field is information only; Winbag uses the prices on the row, which
+    already have the discount deducted.
+
+    pandas reads the Rabatt column as text if any cell is not a plain integer
+    (e.g. "52,4"), and as float if any cell is empty, so accept ints, floats,
+    NaN and strings with comma decimals or a trailing "%".
+    """
+    if rabatt_nr is None or (isinstance(rabatt_nr, float) and math.isnan(rabatt_nr)):
+        return "0000"
+
+    text = str(rabatt_nr).strip().replace("%", "").replace(" ", "").replace(",", ".")
+    if text == "" or text.lower() == "nan":
+        return "0000"
+
+    try:
+        value = Decimal(text)
+    except Exception:
+        logger.warning(f"Could not parse Rabatt value {rabatt_nr!r}, using 0000")
+        return "0000"
+
+    hundredths = value * 100
+    if hundredths != hundredths.to_integral_value():
+        # More than 2 decimals does not fit the format. Only happens for
+        # odd percentages like 96,9697; the field is information only.
+        hundredths = hundredths.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        logger.warning(f"Rabatt {rabatt_nr!r} has more than 2 decimals, written as {hundredths}")
+
+    return str(int(hundredths)).zfill(4)
 
 def format_sales_date(sales_date):
     
