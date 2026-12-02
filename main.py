@@ -15,11 +15,11 @@ from version import VERSION, BUILD_TIMESTAMP
 
 logger = get_logger(__name__)
 
-def move_files_to_old_folder(file_paths, folder_to_watch):
-    old_folder_path = os.path.join("C:/winbag_export", "Old Files")
+def move_files_to_old_folder(file_paths, folder_to_watch, folder_name="Old Files", suffix="old"):
+    old_folder_path = os.path.join("C:/winbag_export", folder_name)
     if not os.path.exists(old_folder_path):
         os.makedirs(old_folder_path)
-        logger.info(f"Created 'Old Files' folder at {old_folder_path}")
+        logger.info(f"Created '{folder_name}' folder at {old_folder_path}")
 
     stockholm_tz = pytz.timezone("Europe/Stockholm")
     current_time = datetime.now(stockholm_tz).strftime("%Y%m%d-%H-%M-%S")
@@ -34,7 +34,7 @@ def move_files_to_old_folder(file_paths, folder_to_watch):
 
         file_name = os.path.basename(file_path)
         file_name_parts = os.path.splitext(file_name)
-        new_file_name = f"{file_name_parts[0]}_{current_time}_old{file_name_parts[1]}"
+        new_file_name = f"{file_name_parts[0]}_{current_time}_{suffix}{file_name_parts[1]}"
 
         old_file_path = os.path.join(old_folder_path, new_file_name)
         try:
@@ -45,7 +45,7 @@ def move_files_to_old_folder(file_paths, folder_to_watch):
                 f"picked up by another running copy of this program. Skipping it."
             )
             continue
-        logger.info(f"Moved {file_name} to 'Old Files' as {new_file_name}.")
+        logger.info(f"Moved {file_name} to '{folder_name}' as {new_file_name}.")
 
 def wait_for_file_stable(file_path, poll_interval=0.5, stable_checks=3, timeout=60):
     """
@@ -144,6 +144,21 @@ def custom_export_action(file_paths, folder_to_watch):
         move_files_to_old_folder(file_paths, folder_to_watch)
     except Exception:
         logger.exception("An error occurred during export_action")
+        # Move the input files out of the watched folder. Otherwise every new
+        # file event (including our own output files) re-runs the export, which
+        # fails the same way again - an endless loop every few seconds.
+        try:
+            move_files_to_old_folder(
+                file_paths, folder_to_watch, folder_name="Failed Files", suffix="failed"
+            )
+            logger.error(
+                "Export failed - the input files were moved to "
+                "C:/winbag_export/Failed Files. Once the problem is fixed, move them "
+                "back to Input_Files_Here to run the export again (the new file names "
+                "work as they are)."
+            )
+        except Exception:
+            logger.exception("Could not move the failed input files to 'Failed Files'")
 
 def custom_import_action(file_paths):
     try:

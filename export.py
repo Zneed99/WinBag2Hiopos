@@ -41,6 +41,37 @@ def clean_code(value):
     return text
 
 
+def read_winbag_csv(file_path):
+    """Read a WinBag CSV with every column as text.
+
+    Never let pandas guess column types: WinBag writes numbers the Swedish
+    way ("1.129" = 1 129 kr, "14,2" = 14,20 kr), and pandas would read "1.129"
+    as 1.129 in any file where that column happens to have no commas. All
+    numbers are parsed explicitly with parse_sv_number / num instead.
+    Empty cells stay NaN.
+    """
+    return pd.read_csv(file_path, sep=";", dtype=str, encoding="ISO-8859-1")
+
+
+def num(row, column):
+    """The value of `column` in `row` as a Decimal (see parse_sv_number).
+    Raises ValueError naming the column and value if it is not a number, so a
+    bad value stops the export with a clear log message instead of silently
+    producing a wrong amount."""
+    try:
+        value = parse_sv_number(row[column])
+    except Exception:
+        raise ValueError(f"Could not read {column!r} value {row[column]!r} as a number") from None
+    if not value.is_finite():
+        raise ValueError(f"{column!r} is empty on a row where a number is required: {row.to_dict()}")
+    return value
+
+
+def code(row, column):
+    """A numeric code column (e.g. "Kod för dokumenttyp") as int."""
+    return int(num(row, column))
+
+
 def export_action(file_paths):
     # Match file names to specific data objects. Caller (main.py) is
     # responsible for waiting until the source files have finished being
@@ -55,55 +86,22 @@ def export_action(file_paths):
         file_name = os.path.basename(file_path)
 
         if "Försäljning" in file_name:
-            forsäljning_data = pd.read_csv(
-                file_path,
-                sep=";",
-                dtype={"Referens": str, "Netto": str, "Varugrupp": str, "ButikskodWinbag": str},
-                encoding="ISO-8859-1",
-            )
+            forsäljning_data = read_winbag_csv(file_path)
 
         elif "Betalsätt" in file_name:
-            betalsätt_data = pd.read_csv(
-                file_path,
-                sep=";",
-                encoding="ISO-8859-1",
-                dtype={"Belopp": str, "ButikskodWinbag": str, "Bokföringssuffix": str}  # 👈 this preserves "1.490" as string
-            )
+            betalsätt_data = read_winbag_csv(file_path)
 
         elif "Följesedlar" in file_name:
-            följesedlar_data = pd.read_csv(
-                file_path,
-                sep=";",
-                dtype={"Netto": str, "Referens": str, "ButikskodWinbag": str,
-                       "Kundkod": str, "Bokföringssuffix": str},
-                encoding="ISO-8859-1",
-            )
-
+            följesedlar_data = read_winbag_csv(file_path)
 
         elif "Moms" in file_name:
-            moms_data = pd.read_csv(
-                file_path, sep=";", dtype={
-                "Totalbelopp": str,
-                "Basbelopp": str,
-                "Moms": str,
-                "Moms_2": str,
-                "ButikskodMomsWinbag": str
-            }, encoding="ISO-8859-1"
-            )
-
+            moms_data = read_winbag_csv(file_path)
 
         elif "Presentkort_used" in file_name:
-            presentkort_data = pd.read_csv(
-                file_path, sep=";", dtype={"Belopp": str, "ButikskodWinbag": str, "Presentkortskonto": str}, encoding="ISO-8859-1"
-            )
+            presentkort_data = read_winbag_csv(file_path)
 
         elif "Presentkort_sold" in file_name:
-            presentkort_sålda_data = pd.read_csv(
-                file_path,
-                sep=";",
-                dtype={"Belopp": str, "Kort": str, "ButikskodWinbag": str},
-                encoding="ISO-8859-1",
-            )
+            presentkort_sålda_data = read_winbag_csv(file_path)
 
     if forsäljning_data is None or betalsätt_data is None or moms_data is None:
         raise ValueError("One or more required files are missing from the file paths.")
@@ -125,23 +123,32 @@ def export_action(file_paths):
 
     file_map = create_resulting_files(forsäljning_data, export_folder)
 
+    try:
+        data_00(file_map)
+        data_01_02(följesedlar_data, file_map)
+        data_03(forsäljning_data, file_map)
+        data_04(betalsätt_data, file_map, presentkort_sålda_data)
+        data_04_följesedlar(följesedlar_data, file_map)
+        data_04_presentkort(presentkort_data, file_map)
+        data_05(forsäljning_data, file_map)
+        data_06(forsäljning_data, file_map)
+        data_07(forsäljning_data, file_map)
+        data_08(forsäljning_data, file_map)
+        data_09(forsäljning_data, file_map)
+        data_10(forsäljning_data, file_map)
+        data_11(forsäljning_data, file_map)
+        data_12(moms_data, file_map)
 
-    data_00(file_map)
-    data_01_02(följesedlar_data, file_map)
-    data_03(forsäljning_data, file_map)
-    data_04(betalsätt_data, file_map, presentkort_sålda_data)
-    data_04_följesedlar(följesedlar_data, file_map)
-    data_04_presentkort(presentkort_data, file_map)
-    data_05(forsäljning_data, file_map)
-    data_06(forsäljning_data, file_map)
-    data_07(forsäljning_data, file_map)
-    data_08(forsäljning_data, file_map)
-    data_09(forsäljning_data, file_map)
-    data_10(forsäljning_data, file_map)
-    data_11(forsäljning_data, file_map)
-    data_12(moms_data, file_map)
-
-    data_99(file_map)
+        data_99(file_map)
+    except Exception:
+        # Don't leave half-written TXT files behind for Hiopos to pick up.
+        for target_file in file_map.values():
+            try:
+                os.remove(target_file)
+                logger.info(f"Removed incomplete output file {target_file}")
+            except OSError:
+                logger.warning(f"Could not remove incomplete output file {target_file}")
+        raise
 
     logger.info(f"All files saved to folder: {export_folder}")
 
@@ -213,7 +220,13 @@ def data_01_02(följesedlar_data, file_map):
 
     if följesedlar_data is not None:
         # Group data by "Nummer"
-        grouped_data = följesedlar_data.groupby("Nummer")
+        # Columns are text, so sort numerically ("9" before "10") to keep the
+        # receipts in the same order as before.
+        order = pd.to_numeric(följesedlar_data["Nummer"], errors="coerce")
+        grouped_data = (
+            följesedlar_data.iloc[order.argsort(kind="stable")]
+            .groupby("Nummer", sort=False)
+        )
 
         for number, group in grouped_data:
             # Find the first row with missing `article_id`
@@ -273,9 +286,12 @@ def data_01_02(följesedlar_data, file_map):
                     # Skip this row if article_id is missing
                     continue
 
-                antal = row["Ant."]
+                antal = num(row, "Ant.")
                 pris = format_value_as_integer_string(brutto_unit_price(row))
-                enhetspris = round(float(row["EnhetsprisExMoms"].replace(",", ".")), 2)
+                # The column can exceed 1 000 kr ("1.065,095"). Rounded to öre
+                # the same way as always (Python float round), so values like
+                # 42,455 keep giving the same öre as in earlier exports.
+                enhetspris = Decimal(str(round(float(abs(num(row, "EnhetsprisExMoms"))), 2)))
                 if antal < 0:
                     enhetspris = f"-{enhetspris}"
                     pris = f"-{pris}"
@@ -358,7 +374,7 @@ def data_04(betalsätt_data, file_map, presentkort_sålda):
             kort = str(row["Kundkortskod"])
             betalmedel = row["Betalmedel"]
 
-            belopp = Decimal(str(row["Belopp"]).replace(".", "").replace(",", "."))
+            belopp = num(row, "Belopp")
 
             if kort != "nan":
                 if betalmedel not in presentkort_sålda_data:
@@ -375,7 +391,7 @@ def data_04(betalsätt_data, file_map, presentkort_sålda):
     for _, row in betalsätt_data.iterrows():
 
         number = row["Nummer"]
-        kod_dokumenttyp = row["Kod för dokumenttyp"]
+        kod_dokumenttyp = code(row, "Kod för dokumenttyp")
 
         betalmedel = row["Betalmedel"]
         bokföringssuffix = clean_code(row["Bokföringssuffix"])
@@ -404,8 +420,8 @@ def data_04(betalsätt_data, file_map, presentkort_sålda):
         # ----------------------------
         # SAFE PARSING
         # ----------------------------
-        debetbelopp = smart_parse_amount(row["Belopp"])
-        kreditbelopp = smart_parse_amount(row["Belopp"])
+        debetbelopp = num(row, "Belopp")
+        kreditbelopp = debetbelopp
 
         # DEBUG: catch corruption early
         # (remove later when stable)
@@ -497,7 +513,7 @@ def data_04_följesedlar(följesedlar_data, file_map):
             number = row["Nummer"]
             bokföringssuffix = clean_code(row["Bokföringssuffix"])
 
-            pris_value = smart_parse_amount(row["Netto"])
+            pris_value = num(row, "Netto")
 
             debetbelopp = pris_value if pris_value > 0 else Decimal("0")
             kreditbelopp = abs(pris_value) if pris_value < 0 else Decimal("0")
@@ -576,8 +592,8 @@ def data_04_presentkort(presentkort_data, file_map):
             presentkortskonto = clean_code(row["Presentkortskonto"])
 
             # Extract transaction type and value
-            typ_av_transaktion = row["Kod för kundkortstransaktioner"]
-            pris_value = Decimal(row["Belopp"].replace(".", "").replace(",", "."))
+            typ_av_transaktion = code(row, "Kod för kundkortstransaktioner")
+            pris_value = num(row, "Belopp")
 
 
             # Determine positive_value and negative_value based on transaction type
@@ -683,12 +699,12 @@ def data_06(försäljning_data, file_map):
             continue
 
         artikelNr = row["Referens"]
-        antal = row["Enh.1"]
-        pris = row["Pris "]
+        antal = num(row, "Enh.1")
+        pris = num(row, "Pris ")
         tid = format_time(row["Timme"])
         säljare = row["Anställd"]
         moms = row["Moms"].replace("%", "00").replace(" ", "")
-        kod_doktyp = row["Kod för dokumenttyp"]
+        kod_doktyp = code(row, "Kod för dokumenttyp")
 
         # keep your original logic EXACTLY
         if kod_doktyp == 3:
@@ -763,9 +779,9 @@ def data_08(försäljning_data, file_map):
             unmatched[butikskod] = unmatched.get(butikskod, 0) + 1
             continue
 
-        antal = int(row["Enh.1"])
+        antal = num(row, "Enh.1")
 
-        pris = Decimal(row["Netto"].replace(".", "").replace(",", "."))
+        pris = num(row, "Netto")
 
         moms = row["Moms"].replace("%", "00").replace(" ", "")
 
@@ -775,7 +791,7 @@ def data_08(försäljning_data, file_map):
         else:
             varugrupp = "NaN"
 
-        kod_doktyp = row["Kod för dokumenttyp"]
+        kod_doktyp = code(row, "Kod för dokumenttyp")
 
         if matching_file not in file_data:
             file_data[matching_file] = []
@@ -870,9 +886,9 @@ def data_10(försäljning_data, file_map):
             unmatched[butikskod] = unmatched.get(butikskod, 0) + 1
             continue
 
-        antal = int(row["Enh.1"])
+        antal = num(row, "Enh.1")
 
-        pris = Decimal(row["Netto"].replace(".", "").replace(",", "."))
+        pris = num(row, "Netto")
         tid = row["Timme"]
 
         if matching_file not in file_data:
@@ -971,9 +987,9 @@ def data_12(moms_data, file_map):
             continue
 
         moms = row["Moms"].replace("%", "00").replace(" ", "")
-        basbelopp = row["Basbelopp"].replace(".", "").replace(",", ".")
-        moms_2 = row["Moms_2"].replace(".", "").replace(",", ".")
-        total_belopp = row["Totalbelopp"].replace(".", "").replace(",", ".")
+        basbelopp = num(row, "Basbelopp")
+        moms_2 = num(row, "Moms_2")
+        total_belopp = num(row, "Totalbelopp")
 
         if matching_file not in file_data:
             file_data[matching_file] = []
@@ -1020,9 +1036,8 @@ def brutto_unit_price(row):
     Netto or Ant. is missing or zero.
     """
     try:
-        # Swedish number format: "." is the thousands separator ("1.500"), "," the decimal.
-        netto = Decimal(str(row["Netto"]).strip().replace(" ", "").replace(".", "").replace(",", "."))
-        antal = Decimal(str(row["Ant."]).strip().replace(",", "."))
+        netto = parse_sv_number(row["Netto"])
+        antal = parse_sv_number(row["Ant."])
         if antal == 0 or not netto.is_finite():
             raise ValueError("zero quantity or missing Netto")
         return abs(netto / antal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -1031,40 +1046,44 @@ def brutto_unit_price(row):
             f"Could not compute brutto from Netto {row['Netto']!r} / Ant. {row['Ant.']!r} "
             f"({e}), using Pris {row['Pris ']!r}"
         )
-        return row["Pris "]
+        return abs(num(row, "Pris ")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def parse_sv_number(value):
+    """Parse a number from the WinBag CSVs, which use Swedish formatting:
+    "," is the decimal separator and "." the thousands separator, so
+    "1.065,095" is 1065.095 and "1.500" is 1500. pandas may also hand us an
+    int or float when a column has no commas; those are taken as-is.
+    Missing values (NaN/empty) become Decimal("NaN").
+    """
+    if value is None:
+        return Decimal("NaN")
+    if isinstance(value, (int, float)):
+        return Decimal("NaN") if isinstance(value, float) and math.isnan(value) else Decimal(str(value))
+    text = str(value).strip().replace(" ", "").replace(" ", "")
+    if text == "" or text.lower() == "nan":
+        return Decimal("NaN")
+    return Decimal(text.replace(".", "").replace(",", "."))
 
 
 def format_value_as_integer_string(value):
-    value_str = str(value).replace(",", ".")  # convert decimal comma
-
-    if "." in value_str:
-        parts = value_str.split(".")
-
-        # Join everything except last part = handles thousand separators
-        integer_part = "".join(parts[:-1])
-        decimal_part = parts[-1]
-
-        # Ensure exactly 2 decimal digits
-        decimal_part = decimal_part.ljust(2, "0")[:2]
-
-        formatted_value = integer_part + decimal_part
-    else:
-        formatted_value = value_str + "00"
-
-    return formatted_value
+    """An amount with 2 implied decimals: 14,2 -> "1420", 1 129 -> "112900",
+    -2,8 -> "-280". Takes a Decimal/int, or a raw WinBag string which is
+    parsed with parse_sv_number. Rounds half up to whole öre."""
+    if not isinstance(value, Decimal):
+        value = parse_sv_number(value)
+    if not value.is_finite():
+        raise ValueError(f"Cannot write missing amount {value!r}")
+    hundredths = int((value * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    # At least 3 digits, as the files have always had: 0 -> "000", 0,9 -> "090".
+    sign = "-" if hundredths < 0 else ""
+    return sign + str(abs(hundredths)).zfill(3)
 
 def format_antal_as_integer_string(value):
-    value_str = str(value).replace(",", ".")  # In case commas are used for decimals
-    if "." in value_str:
-        # Remove the decimal and append missing digits if necessary
-        integer_part, decimal_part = value_str.split(".")
-        decimal_part = decimal_part.ljust(2, "0")  # Ensure at least 2 digits
-        formatted_value = integer_part + decimal_part
-    else:
-        # No decimal point, just add "000"
-        formatted_value = value_str + "000"
-
-    return formatted_value
+    """Antal with 3 implied decimals per the Winbag spec: 5 -> "5000",
+    1,5 -> "1500", -2 -> "-2000"."""
+    thousandths = (parse_sv_number(value) * 1000).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return str(int(thousandths))
 
 def format_rabatt_nr(rabatt_nr):
     """Return the discount percent with 2 implied decimals, per the Winbag spec
@@ -1080,12 +1099,12 @@ def format_rabatt_nr(rabatt_nr):
     if rabatt_nr is None or (isinstance(rabatt_nr, float) and math.isnan(rabatt_nr)):
         return "0000"
 
-    text = str(rabatt_nr).strip().replace("%", "").replace(" ", "").replace(",", ".")
+    text = str(rabatt_nr).strip().replace("%", "")
     if text == "" or text.lower() == "nan":
         return "0000"
 
     try:
-        value = Decimal(text)
+        value = parse_sv_number(text)
     except Exception:
         logger.warning(f"Could not parse Rabatt value {rabatt_nr!r}, using 0000")
         return "0000"
@@ -1106,33 +1125,4 @@ def format_sales_date(sales_date):
     
     # Format the datetime object into the desired format: YYMMDD_HHMM
     return date_obj.strftime("%y%m%d")
-
-def smart_parse_amount(amount):
-    """Parses strings like '1.490', '1,490', '1490', etc. intelligently."""
-    s = str(amount).strip()
-
-    # European style: comma as decimal separator
-    if "," in s:
-        return Decimal(s.replace(".", "").replace(",", "."))
-
-    # Dot is present
-    elif "." in s:
-        parts = s.split(".")
-        if len(parts[-1]) == 3 and len(parts[0]) <= 3:
-            # Dot is probably a thousands separator: '1.490' → 1490
-            return Decimal(s.replace(".", "").replace(",", "."))
-        elif len(parts[-1]) == 2:
-            # Looks like decimal part: '1.49' → 1.49
-            return Decimal(s)
-        else:
-            # Defensive fallback
-            try:
-                return Decimal(s)
-            except ValueError:
-                logger.warning(f"Failed to parse amount: {s}")
-                return Decimal(0)
-
-    # No dot or comma — just a raw number
-    return Decimal(s)
-
 
