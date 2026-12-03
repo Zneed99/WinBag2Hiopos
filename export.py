@@ -72,6 +72,67 @@ def code(row, column):
     return int(num(row, column))
 
 
+def _moms_rate(value):
+    """The VAT percentage in a Moms cell ("6 %", "Moms 12%") as a Decimal,
+    or None if there is no number in it."""
+    digits = "".join(ch for ch in str(value) if ch.isdigit() or ch in ",.")
+    if not digits:
+        return None
+    try:
+        return parse_sv_number(digits)
+    except Exception:
+        return None
+
+
+def dedupe_följesedlar_lines(följesedlar_data):
+    """Keep one row per följesedel line.
+
+    WinBag joins every line to the document's VAT summary (Moms, Totalt
+    belopp, Total moms are per VAT rate, not per line), so a document with
+    lines at 2 VAT rates comes with every line twice, once per rate. A line
+    is identified by Serie + Dok.Id + Radnummer. Of its copies we keep the
+    one whose Moms matches the line's own rate (Netto / Bas); if that can't
+    be told (e.g. a 0 kr comment line), the first copy.
+    """
+    key = ["Serie", "Dok.Id", "Radnummer"]
+    if följesedlar_data is None or not set(key) <= set(följesedlar_data.columns):
+        return följesedlar_data
+
+    def line_rate(row):
+        try:
+            netto, bas = parse_sv_number(row["Netto"]), parse_sv_number(row["Bas"])
+        except Exception:
+            return None
+        if not (netto.is_finite() and bas.is_finite()) or bas == 0:
+            return None
+        return (netto / bas - 1) * 100
+
+    keep = []
+    for _, copies in följesedlar_data.groupby(key, sort=False, dropna=False):
+        if len(copies) == 1:
+            keep.append(copies.index[0])
+            continue
+        chosen = copies.index[0]
+        rate = line_rate(copies.iloc[0])
+        if rate is not None:
+            best = None
+            for idx, row in copies.iterrows():
+                moms = _moms_rate(row.get("Moms"))
+                if moms is None:
+                    continue
+                diff = abs(moms - rate)
+                if best is None or diff < best:
+                    best, chosen = diff, idx
+        keep.append(chosen)
+
+    removed = len(följesedlar_data) - len(keep)
+    if removed:
+        logger.info(
+            f"Följesedlar: dropped {removed} duplicate row(s) for lines repeated per VAT rate."
+        )
+    return följesedlar_data.loc[sorted(keep)]
+
+
 def export_action(file_paths):
     # Match file names to specific data objects. Caller (main.py) is
     # responsible for waiting until the source files have finished being
@@ -92,7 +153,7 @@ def export_action(file_paths):
             betalsätt_data = read_winbag_csv(file_path)
 
         elif "Följesedlar" in file_name:
-            följesedlar_data = read_winbag_csv(file_path)
+            följesedlar_data = dedupe_följesedlar_lines(read_winbag_csv(file_path))
 
         elif "Moms" in file_name:
             moms_data = read_winbag_csv(file_path)
@@ -219,13 +280,15 @@ def data_01_02(följesedlar_data, file_map):
     current_number = None
 
     if följesedlar_data is not None:
-        # Group data by "Nummer"
+        # One receipt per Serie + Nummer: every serie (= shop) has its own
+        # number range, so följesedel 30 exists once per serie and must not
+        # be merged.
         # Columns are text, so sort numerically ("9" before "10") to keep the
         # receipts in the same order as before.
         order = pd.to_numeric(följesedlar_data["Nummer"], errors="coerce")
         grouped_data = (
             följesedlar_data.iloc[order.argsort(kind="stable")]
-            .groupby("Nummer", sort=False)
+            .groupby(["Serie", "Nummer"], sort=False, dropna=False)
         )
 
         for number, group in grouped_data:
